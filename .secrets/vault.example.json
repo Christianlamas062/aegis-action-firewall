@@ -1,0 +1,17 @@
+{
+  "hmac_master_key": "replace-with-32-byte-random-hex-secret",
+  "sql_connections": {
+    "app_db": {
+      "backend": "sqlite",
+      "dsn": "./data/app_runtime.db"
+    }
+  },
+  "http_services": {
+    "crm": {
+      "base_url": "https://api.crm.example.com",
+      "auth_header": "Authorization",
+      "auth_scheme": "Bearer",
+      "token": "replace-with-host-crm-api-token"
+    }
+  }
+}

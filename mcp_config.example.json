@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "aegis-action-firewall": {
+      "command": "python",
+      "args": ["-m", "aegis_firewall.mcp_server"],
+      "env": {
+        "AEGIS_POLICIES_PATH": "./config/policies.yaml",
+        "AEGIS_VAULT_PATH": "./.secrets/vault.json",
+        "AEGIS_LEDGER_PATH": "./data/aegis_firewall.db"
+      }
+    }
+  }
+}

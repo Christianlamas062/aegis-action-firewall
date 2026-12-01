@@ -1,0 +1,35 @@
+sql:
+  allowed_tables:
+    - users
+    - orders
+    - products
+    - tickets
+    - audit_logs
+  writable_tables:
+    - orders
+    - tickets
+  sensitive_tables:
+    - users
+    - audit_logs
+  max_select_rows: 500
+  max_writes_per_epoch: 5
+
+http:
+  allowed_domains:
+    - api.crm.example.com
+    - api.stripe.example.com
+    - hooks.slack.example.com
+  sensitive_endpoints:
+    - /v1/payouts
+    - /v1/refunds
+    - /admin
+  allowed_methods:
+    - GET
+    - POST
+    - PUT
+    - PATCH
+  max_payload_bytes: 65536
+
+hitl:
+  risk_threshold: 70
+  approval_ttl_seconds: 900

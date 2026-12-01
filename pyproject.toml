@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.21.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aegis-action-firewall"
+version = "0.1.0"
+description = "Zero-Trust Action Firewall with SQL AST analysis, anti-SSRF HTTP validation, Z3 SMT formal policy arbitration, Biba taint propagation, and SHA-256 WAL audit ledger."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "z3-solver",
+    "sqlglot",
+    "pydantic>=2.0",
+    "httpx",
+    "pyyaml",
+    "mcp",
+    "cryptography",
+    "pytest",
+    "fastapi",
+    "uvicorn",
+]
+
+[project.scripts]
+aegis-action-firewall = "aegis_firewall.mcp_server:main"
+aegis-firewall-console = "aegis_firewall.console_api:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aegis_firewall"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

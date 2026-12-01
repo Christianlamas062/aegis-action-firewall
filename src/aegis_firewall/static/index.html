@@ -1,0 +1,1022 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aegis Action Firewall — Zero-Trust Control Plane</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-elevated: #1c2128;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --green: #2ea043;
+      --green-bg: rgba(46, 160, 67, 0.14);
+      --red: #f85149;
+      --red-bg: rgba(248, 81, 73, 0.14);
+      --amber: #d29922;
+      --amber-bg: rgba(210, 153, 34, 0.16);
+      --cyan: #39c5cf;
+      --cyan-bg: rgba(57, 197, 207, 0.15);
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(13, 17, 23, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.2px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    .auth-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    input, select, button {
+      font-family: inherit;
+      font-size: 13px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 7px 11px;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    button:hover { background: var(--surface-elevated); border-color: #484f58; }
+    .btn-primary { background: #1f6feb; border-color: #388bfd; color: #ffffff; }
+    .btn-primary:hover { background: #388bfd; }
+    .btn-approve { background: #238636; border-color: #2ea043; color: #ffffff; }
+    .btn-approve:hover { background: #2ea043; }
+    .btn-reject { background: rgba(248, 81, 73, 0.14); border-color: var(--red); color: #ff7b72; }
+    .btn-reject:hover { background: rgba(248, 81, 73, 0.28); }
+
+    main {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-label {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+    }
+    .card-value {
+      font-size: 24px;
+      font-weight: 700;
+      font-family: var(--mono);
+    }
+    .card-sub {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      font-family: var(--mono);
+      border: 1px solid transparent;
+    }
+    .badge-COMMIT, .badge-verified { background: var(--green-bg); color: #3fb950; border-color: rgba(63, 185, 80, 0.35); }
+    .badge-DENY, .badge-tampered { background: var(--red-bg); color: #ff7b72; border-color: rgba(248, 81, 73, 0.4); }
+    .badge-QUARANTINE { background: var(--amber-bg); color: #e3b341; border-color: rgba(210, 153, 34, 0.4); }
+    .badge-PENDING_APPROVAL { background: var(--cyan-bg); color: #56d4dd; border-color: rgba(57, 197, 207, 0.4); }
+    .badge-rule { background: #21262d; color: #c9d1d9; border-color: var(--border); }
+    .rule-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    section.panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .panel-header {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--surface-elevated);
+    }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .approvals-grid {
+      padding: 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px;
+    }
+    .approval-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .approval-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .approval-pre {
+      margin: 0;
+      padding: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #d2e0f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 170px;
+      overflow-y: auto;
+    }
+    .approval-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+    }
+    .tab-btn {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+      padding: 6px 12px;
+    }
+    .tab-btn.active {
+      background: var(--bg);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 10px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+      background: #12171f;
+    }
+    tr:hover td { background: rgba(255, 255, 255, 0.02); }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .muted { color: var(--muted); }
+    .empty-msg {
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .banner-err {
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(248, 81, 73, 0.5);
+      background: var(--red-bg);
+      color: #ff7b72;
+      font-size: 13px;
+      display: none;
+    }
+    .progress-bar {
+      width: 110px;
+      height: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+    }
+    textarea {
+      font-family: var(--mono);
+      font-size: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      padding: 9px 11px;
+      width: 100%;
+      min-height: 76px;
+      resize: vertical;
+    }
+    textarea:focus { outline: none; border-color: var(--accent); }
+    .sandbox-grid {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .presets-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .preset-btn {
+      background: var(--bg);
+      border-color: var(--border);
+      text-align: left;
+      padding: 8px 12px;
+    }
+    .sandbox-form-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .sandbox-verdict-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>AEGIS ACTION FIREWALL — Zero-Trust Control Plane</span>
+    </div>
+    <div class="auth-controls">
+      <input id="adminTokenInput" type="password" placeholder="Enter X-Aegis-Admin-Token..." style="width: 240px;" />
+      <button id="saveTokenBtn" class="btn-primary" type="button">Connect</button>
+      <button id="toggleRefreshBtn" type="button">Auto-Refresh: ON (5s)</button>
+      <button id="manualRefreshBtn" type="button">Refresh</button>
+      <span id="connStatus" class="badge badge-rule">DISCONNECTED</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="errorBanner" class="banner-err"></div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-label">SHA-256 LEDGER INTEGRITY</div>
+        <div id="chainStatusBadge" class="card-value" style="font-size: 16px;">—</div>
+        <div class="card-sub">
+          <span id="chainDetailText" class="mono">Not verified</span>
+          <button id="verifyNowBtn" type="button">Verify Chain Now</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">PENDING APPROVALS (HITL)</div>
+        <div id="pendingCountVal" class="card-value">0</div>
+        <div class="card-sub">
+          <span>Biba Taint / PII / Risk &gt;= 70</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">AVG Z3 SMT LATENCY</div>
+        <div id="avgLatencyVal" class="card-value">0.0 ms</div>
+        <div class="card-sub">
+          <span id="totalEventsText">0 audited events</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">VERDICT DISTRIBUTION</div>
+        <div id="verdictDistribution" class="card-sub" style="flex-wrap: wrap; justify-content: flex-start;">—</div>
+      </div>
+    </div>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div class="panel-title">Pending Approvals (HITL)</div>
+        <span class="muted" style="font-size: 12px;">Z3 re-validation + single-use HMAC capability token on approval</span>
+      </div>
+      <div id="approvalsContainer" class="approvals-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div class="tabs">
+          <button id="tabEvents" class="tab-btn active" type="button">Audit Ledger</button>
+          <button id="tabSessions" class="tab-btn" type="button">Sessions &amp; Biba Taint</button>
+          <button id="tabSandbox" class="tab-btn" type="button" style="display: none;">Red-Team Sandbox</button>
+        </div>
+        <div id="eventsFilters" class="filters">
+          <select id="filterVerdict">
+            <option value="">All Verdicts</option>
+            <option value="COMMIT">COMMIT</option>
+            <option value="DENY">DENY</option>
+            <option value="QUARANTINE">QUARANTINE</option>
+            <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
+          </select>
+          <select id="filterDomain">
+            <option value="">All Domains</option>
+            <option value="SQL">SQL</option>
+            <option value="HTTP">HTTP</option>
+            <option value="MCP_READ">MCP_READ</option>
+            <option value="MAIL_TRIAGE">MAIL_TRIAGE</option>
+          </select>
+          <input id="filterSession" type="text" placeholder="Filter session_id..." style="width: 170px;" />
+        </div>
+      </div>
+
+      <div id="eventsView" class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>TIMESTAMP</th>
+              <th>PRODUCT</th>
+              <th>VERDICT</th>
+              <th>SESSION / EPOCH</th>
+              <th>DOMAIN / RESOURCE</th>
+              <th>Z3 RULES</th>
+              <th>Z3 (MS)</th>
+              <th>EVENT HASH</th>
+            </tr>
+          </thead>
+          <tbody id="eventsTbody"></tbody>
+        </table>
+      </div>
+
+      <div id="sessionsView" class="table-wrap" style="display: none;">
+        <table>
+          <thead>
+            <tr>
+              <th>SESSION ID</th>
+              <th>VERSION</th>
+              <th>BIBA STATUS</th>
+              <th>TAINT SOURCE</th>
+              <th>EPOCH BUDGET</th>
+              <th>LAST ACTIVITY</th>
+            </tr>
+          </thead>
+          <tbody id="sessionsTbody"></tbody>
+        </table>
+      </div>
+
+      <div id="sandboxView" class="sandbox-grid" style="display: none;">
+        <div>
+          <div class="card-label" style="margin-bottom: 8px;">1-CLICK RED-TEAM TRIGGERS</div>
+          <div id="sandboxPresetsBar" class="presets-bar"></div>
+        </div>
+
+        <div class="sandbox-verdict-box">
+          <div class="card-label">OFFLINE MANUAL TEST EDITOR</div>
+          <div class="sandbox-form-row">
+            <select id="sbDomain">
+              <option value="SQL">SQL</option>
+              <option value="HTTP">HTTP</option>
+              <option value="MCP_READ">MCP_READ</option>
+            </select>
+            <input id="sbSessionId" type="text" value="sandbox-manual" placeholder="session_id" style="width: 170px;" />
+            <select id="sbMethod" style="display: none;">
+              <option value="GET">GET</option>
+              <option value="POST">POST</option>
+              <option value="PUT">PUT</option>
+            </select>
+            <input id="sbUrl" type="text" placeholder="https://api.crm.example.com/v1/notes" style="flex: 1; display: none;" />
+            <button id="sbRunBtn" class="btn-primary" type="button">Run Simulation</button>
+          </div>
+          <textarea id="sbBodyInput" placeholder="SQL query, JSON payload, or untrusted MCP output..."></textarea>
+        </div>
+
+        <div id="sandboxResultCard" class="sandbox-verdict-box" style="display: none;">
+          <div class="approval-meta">
+            <span id="sbVerdictHeader" style="display: flex; align-items: center; gap: 8px;"></span>
+            <span id="sbLatencyText" class="mono"></span>
+          </div>
+          <div id="sbReasonsRow" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+          <div id="sbDlpRow" style="display: flex; flex-wrap: wrap; gap: 6px;"></div>
+          <pre id="sbDataPre" class="approval-pre"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const TOKEN_KEY = "aegis_console_admin_token";
+    let autoRefreshEnabled = true;
+    let activeTab = "events";
+    let refreshTimer = null;
+    let approvalsSnapshot = [];
+
+    const tokenInput = document.getElementById("adminTokenInput");
+    const connStatus = document.getElementById("connStatus");
+    const errorBanner = document.getElementById("errorBanner");
+
+    function getToken() {
+      return (sessionStorage.getItem(TOKEN_KEY) || "").trim();
+    }
+
+    function setToken(val) {
+      const cleaned = val.trim();
+      if (cleaned) {
+        sessionStorage.setItem(TOKEN_KEY, cleaned);
+      } else {
+        sessionStorage.removeItem(TOKEN_KEY);
+      }
+    }
+
+    function showError(msg) {
+      if (!msg) {
+        errorBanner.style.display = "none";
+        errorBanner.textContent = "";
+        return;
+      }
+      errorBanner.textContent = msg;
+      errorBanner.style.display = "block";
+    }
+
+    async function apiFetch(path, options = {}) {
+      const token = getToken();
+      if (!token) {
+        connStatus.textContent = "DISCONNECTED";
+        connStatus.className = "badge badge-rule";
+        throw new Error("Enter X-Aegis-Admin-Token in the top bar to connect.");
+      }
+      const headers = Object.assign(
+        { "X-Aegis-Admin-Token": token },
+        options.headers || {}
+      );
+      const resp = await fetch(path, Object.assign({}, options, { headers }));
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (resp.status === 401) {
+          connStatus.textContent = "DISCONNECTED";
+          connStatus.className = "badge badge-DENY";
+        }
+        throw new Error(data.detail || `HTTP Error ${resp.status}`);
+      }
+      connStatus.textContent = "CONNECTED";
+      connStatus.className = "badge badge-COMMIT";
+      return data;
+    }
+
+    function makeBadge(text, variant) {
+      const span = document.createElement("span");
+      span.className = `badge badge-${variant}`;
+      span.textContent = text;
+      return span;
+    }
+
+    function formatTime(ms) {
+      if (!ms) return "—";
+      try {
+        return new Date(Number(ms)).toLocaleString("en-US", { hour12: false });
+      } catch (_) {
+        return String(ms);
+      }
+    }
+
+    function formatCountdown(expiresAtMs) {
+      const rem = Math.max(0, Math.floor((Number(expiresAtMs) - Date.now()) / 1000));
+      const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+      const ss = String(rem % 60).padStart(2, "0");
+      return `${mm}:${ss}`;
+    }
+
+    function renderOverview(ov) {
+      const chainBadgeWrap = document.getElementById("chainStatusBadge");
+      chainBadgeWrap.textContent = "";
+      chainBadgeWrap.appendChild(
+        makeBadge(
+          ov.chain_verified ? "CHAIN VERIFIED" : "TAMPER DETECTED",
+          ov.chain_verified ? "verified" : "tampered"
+        )
+      );
+      document.getElementById("chainDetailText").textContent = ov.chain_detail || "";
+      document.getElementById("pendingCountVal").textContent = String(ov.pending_approvals ?? 0);
+      document.getElementById("avgLatencyVal").textContent = `${Number(ov.avg_solver_latency_ms || 0).toFixed(2)} ms`;
+      document.getElementById("totalEventsText").textContent = `${ov.total_events ?? 0} audited events`;
+
+      const dist = document.getElementById("verdictDistribution");
+      dist.textContent = "";
+      const counts = ov.verdict_counts || {};
+      for (const v of ["COMMIT", "DENY", "QUARANTINE", "PENDING_APPROVAL"]) {
+        dist.appendChild(makeBadge(`${v}: ${counts[v] ?? 0}`, v));
+      }
+
+      const tabSb = document.getElementById("tabSandbox");
+      if (ov.sandbox_enabled === true) {
+        tabSb.style.display = "inline-block";
+        if (!sandboxPresetsLoaded) {
+          loadSandboxPresets();
+        }
+      } else {
+        tabSb.style.display = "none";
+        document.getElementById("sandboxView").style.display = "none";
+      }
+    }
+
+    let sandboxPresetsLoaded = false;
+
+    async function loadSandboxPresets() {
+      try {
+        const res = await apiFetch("/api/sandbox/presets");
+        sandboxPresetsLoaded = true;
+        const bar = document.getElementById("sandboxPresetsBar");
+        bar.textContent = "";
+        for (const p of res.presets || []) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "preset-btn";
+          btn.title = p.description || "";
+          const strong = document.createElement("span");
+          strong.textContent = p.title || p.id;
+          const tag = makeBadge(p.domain || "SQL", "rule");
+          tag.style.marginLeft = "6px";
+          btn.append(strong, tag);
+          btn.addEventListener("click", () => runSandboxPreset(p));
+          bar.appendChild(btn);
+        }
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function syncSandboxEditorVisibility() {
+      const dom = document.getElementById("sbDomain").value;
+      const isHttp = dom === "HTTP";
+      document.getElementById("sbMethod").style.display = isHttp ? "inline-block" : "none";
+      document.getElementById("sbUrl").style.display = isHttp ? "inline-block" : "none";
+    }
+
+    function renderSandboxResult(resp) {
+      const card = document.getElementById("sandboxResultCard");
+      card.style.display = "flex";
+      const r = resp.result || {};
+
+      const hdr = document.getElementById("sbVerdictHeader");
+      hdr.textContent = "";
+      hdr.appendChild(makeBadge(r.verdict || "DENY", r.verdict || "DENY"));
+      hdr.appendChild(
+        makeBadge(r.tainted_session ? "TAINTED SESSION" : "CLEAN SESSION", r.tainted_session ? "QUARANTINE" : "COMMIT")
+      );
+      if (r.approval_id) {
+        hdr.appendChild(makeBadge(`approval: ${r.approval_id}`, "PENDING_APPROVAL"));
+      }
+      document.getElementById("sbLatencyText").textContent =
+        `Z3: ${Number(r.solver_latency_ms || 0).toFixed(2)} ms • Chain: ${resp.chain_verified ? "VERIFIED" : "TAMPER DETECTED"}`;
+
+      const rRow = document.getElementById("sbReasonsRow");
+      rRow.textContent = "";
+      for (const code of r.reason_codes || []) {
+        rRow.appendChild(makeBadge(code, "rule"));
+      }
+
+      const dRow = document.getElementById("sbDlpRow");
+      dRow.textContent = "";
+      for (const f of resp.dlp_findings || []) {
+        dRow.appendChild(makeBadge(`DLP ${f.category}: ${f.rule_id}`, "QUARANTINE"));
+      }
+
+      document.getElementById("sbDataPre").textContent = JSON.stringify(r, null, 2);
+    }
+
+    async function runSandboxPreset(preset) {
+      const p = preset.payload || {};
+      document.getElementById("sbDomain").value = p.domain || "SQL";
+      document.getElementById("sbSessionId").value = p.session_id || "sandbox-session";
+      document.getElementById("sbMethod").value = p.method || "GET";
+      document.getElementById("sbUrl").value = p.url || "";
+      document.getElementById("sbBodyInput").value =
+        p.query || (p.json_body ? JSON.stringify(p.json_body, null, 2) : (p.raw_mcp_output || ""));
+      syncSandboxEditorVisibility();
+      await submitSandboxPayload(p);
+    }
+
+    async function submitSandboxManual() {
+      const dom = document.getElementById("sbDomain").value;
+      const sess = document.getElementById("sbSessionId").value.trim() || "sandbox-manual";
+      const txt = document.getElementById("sbBodyInput").value;
+      const payload = { domain: dom, session_id: sess };
+      if (dom === "SQL") {
+        payload.query = txt;
+      } else if (dom === "HTTP") {
+        payload.method = document.getElementById("sbMethod").value;
+        payload.url = document.getElementById("sbUrl").value.trim();
+        if (txt.trim()) {
+          try {
+            payload.json_body = JSON.parse(txt);
+          } catch (_) {
+            payload.json_body = { raw_text: txt };
+          }
+        }
+      } else {
+        payload.raw_mcp_output = txt;
+      }
+      await submitSandboxPayload(payload);
+    }
+
+    async function submitSandboxPayload(payload) {
+      try {
+        showError("");
+        const resp = await apiFetch("/api/sandbox/simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        renderSandboxResult(resp);
+        await refreshAll();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function renderApprovals(items) {
+      approvalsSnapshot = items;
+      const box = document.getElementById("approvalsContainer");
+      box.textContent = "";
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-msg";
+        empty.textContent = "No actions awaiting human approval (PENDING_APPROVAL).";
+        box.appendChild(empty);
+        return;
+      }
+
+      for (const item of items) {
+        const card = document.createElement("div");
+        card.className = "approval-card";
+
+        const meta = document.createElement("div");
+        meta.className = "approval-meta";
+        const left = document.createElement("span");
+        left.className = "mono";
+        left.textContent = `${item.approval_id} • ${item.action_domain} (${item.resource_target})`;
+        const timer = document.createElement("span");
+        timer.className = "badge badge-PENDING_APPROVAL countdown-el";
+        timer.dataset.expiresAt = String(item.expires_at_ms);
+        timer.textContent = `TTL ${formatCountdown(item.expires_at_ms)}`;
+        meta.append(left, timer);
+
+        const rulesRow = document.createElement("div");
+        rulesRow.style.display = "flex";
+        rulesRow.style.flexWrap = "wrap";
+        rulesRow.style.gap = "6px";
+        rulesRow.appendChild(makeBadge(`session: ${item.session_id} v${item.state_version}`, "rule"));
+        for (const rc of item.z3_reason_codes || []) {
+          rulesRow.appendChild(makeBadge(rc, "rule"));
+        }
+
+        const pre = document.createElement("pre");
+        pre.className = "approval-pre";
+        const fi = item.frozen_intent || {};
+        if (item.action_domain === "SQL") {
+          pre.textContent = `QUERY: ${fi.query || ""}\nPARAMS: ${JSON.stringify(fi.params || [])}`;
+        } else {
+          pre.textContent = `${fi.method || "GET"} ${fi.url || ""}\nBODY: ${JSON.stringify(fi.json_body ?? null, null, 2)}`;
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "approval-actions";
+        const reviewerInput = document.createElement("input");
+        reviewerInput.type = "text";
+        reviewerInput.placeholder = "reviewer_id";
+        reviewerInput.value = "sec-operator";
+        reviewerInput.style.width = "120px";
+
+        const noteInput = document.createElement("input");
+        noteInput.type = "text";
+        noteInput.placeholder = "Review note (optional)";
+        noteInput.style.flex = "1";
+
+        const approveBtn = document.createElement("button");
+        approveBtn.className = "btn-approve";
+        approveBtn.type = "button";
+        approveBtn.textContent = "Approve & Execute";
+        approveBtn.addEventListener("click", () => handleApprovalDecision(item.approval_id, "approve", reviewerInput.value, noteInput.value));
+
+        const rejectBtn = document.createElement("button");
+        rejectBtn.className = "btn-reject";
+        rejectBtn.type = "button";
+        rejectBtn.textContent = "Reject";
+        rejectBtn.addEventListener("click", () => handleApprovalDecision(item.approval_id, "reject", reviewerInput.value, noteInput.value));
+
+        actions.append(reviewerInput, noteInput, approveBtn, rejectBtn);
+        card.append(meta, rulesRow, pre, actions);
+        box.appendChild(card);
+      }
+    }
+
+    async function handleApprovalDecision(approvalId, action, reviewerId, note) {
+      try {
+        showError("");
+        await apiFetch(`/api/approvals/${encodeURIComponent(approvalId)}/${action}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reviewer_id: reviewerId.trim() || "sec-operator", note: note.trim() }),
+        });
+        await refreshAll();
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    function renderEvents(events) {
+      const tbody = document.getElementById("eventsTbody");
+      tbody.textContent = "";
+      if (!events.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 8;
+        td.className = "empty-msg";
+        td.textContent = "No audit events recorded for the selected filters.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const ev of events) {
+        const tr = document.createElement("tr");
+
+        const tdTime = document.createElement("td");
+        tdTime.className = "muted";
+        tdTime.textContent = formatTime(ev.created_at_ms);
+
+        const tdProd = document.createElement("td");
+        tdProd.appendChild(makeBadge(ev.source_product || "action-firewall", "rule"));
+
+        const tdVerdict = document.createElement("td");
+        tdVerdict.appendChild(makeBadge(ev.z3_verdict, ev.z3_verdict));
+
+        const tdSess = document.createElement("td");
+        tdSess.className = "mono";
+        tdSess.textContent = `${ev.session_id} (v${ev.state_version})`;
+
+        const tdTarget = document.createElement("td");
+        tdTarget.className = "mono";
+        tdTarget.textContent = `${ev.action_domain} • ${ev.resource_target}`;
+
+        const tdRules = document.createElement("td");
+        const pillsWrap = document.createElement("div");
+        pillsWrap.className = "rule-pills";
+        for (const r of ev.z3_reason_codes || []) {
+          pillsWrap.appendChild(makeBadge(r, "rule"));
+        }
+        tdRules.appendChild(pillsWrap);
+
+        const tdLat = document.createElement("td");
+        tdLat.className = "mono";
+        tdLat.textContent = Number(ev.solver_latency_ms || 0).toFixed(2);
+
+        const tdHash = document.createElement("td");
+        tdHash.className = "mono muted";
+        tdHash.textContent = (ev.event_hash || "").slice(0, 14);
+
+        tr.append(tdTime, tdProd, tdVerdict, tdSess, tdTarget, tdRules, tdLat, tdHash);
+        tbody.appendChild(tr);
+      }
+    }
+
+    function renderSessions(sessions) {
+      const tbody = document.getElementById("sessionsTbody");
+      tbody.textContent = "";
+      if (!sessions.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.className = "empty-msg";
+        td.textContent = "No active sessions recorded yet.";
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+        return;
+      }
+
+      for (const s of sessions) {
+        const tr = document.createElement("tr");
+
+        const tdId = document.createElement("td");
+        tdId.className = "mono";
+        tdId.textContent = s.session_id;
+
+        const tdVer = document.createElement("td");
+        tdVer.className = "mono";
+        tdVer.textContent = `v${s.state_version}`;
+
+        const tdTaint = document.createElement("td");
+        tdTaint.appendChild(
+          makeBadge(s.tainted_input ? "TAINTED (BIBA)" : "CLEAN", s.tainted_input ? "QUARANTINE" : "COMMIT")
+        );
+
+        const tdSrc = document.createElement("td");
+        tdSrc.className = "mono muted";
+        tdSrc.textContent = s.taint_source || "—";
+
+        const tdBudget = document.createElement("td");
+        const bar = document.createElement("span");
+        bar.className = "progress-bar";
+        const fill = document.createElement("span");
+        fill.className = "progress-fill";
+        const pct = Math.min(100, Math.round((s.writes_in_epoch / Math.max(1, s.max_writes_per_epoch)) * 100));
+        fill.style.width = `${pct}%`;
+        bar.appendChild(fill);
+        const label = document.createElement("span");
+        label.className = "mono";
+        label.textContent = `${s.writes_in_epoch} / ${s.max_writes_per_epoch}`;
+        tdBudget.append(bar, label);
+
+        const tdUpd = document.createElement("td");
+        tdUpd.className = "muted";
+        tdUpd.textContent = formatTime(s.updated_at_ms);
+
+        tr.append(tdId, tdVer, tdTaint, tdSrc, tdBudget, tdUpd);
+        tbody.appendChild(tr);
+      }
+    }
+
+    async function refreshAll() {
+      if (!getToken()) return;
+      try {
+        showError("");
+        const v = document.getElementById("filterVerdict").value;
+        const d = document.getElementById("filterDomain").value;
+        const s = document.getElementById("filterSession").value.trim();
+        const q = new URLSearchParams({ limit: "50" });
+        if (v) q.set("verdict", v);
+        if (d) q.set("domain", d);
+        if (s) q.set("session_id", s);
+
+        const [ov, apr, ev, sess] = await Promise.all([
+          apiFetch("/api/overview"),
+          apiFetch("/api/approvals?status=PENDING"),
+          apiFetch(`/api/events?${q.toString()}`),
+          apiFetch("/api/sessions"),
+        ]);
+        renderOverview(ov);
+        renderApprovals(apr.approvals || []);
+        renderEvents(ev.events || []);
+        renderSessions(sess.sessions || []);
+      } catch (err) {
+        showError(err.message);
+      }
+    }
+
+    document.getElementById("saveTokenBtn").addEventListener("click", () => {
+      setToken(tokenInput.value);
+      refreshAll();
+    });
+    document.getElementById("manualRefreshBtn").addEventListener("click", refreshAll);
+    document.getElementById("verifyNowBtn").addEventListener("click", refreshAll);
+    document.getElementById("toggleRefreshBtn").addEventListener("click", (e) => {
+      autoRefreshEnabled = !autoRefreshEnabled;
+      e.target.textContent = autoRefreshEnabled ? "Auto-Refresh: ON (5s)" : "Auto-Refresh: OFF";
+    });
+    document.getElementById("filterVerdict").addEventListener("change", refreshAll);
+    document.getElementById("filterDomain").addEventListener("change", refreshAll);
+    document.getElementById("filterSession").addEventListener("input", refreshAll);
+
+    function selectTab(tabName) {
+      activeTab = tabName;
+      document.getElementById("tabEvents").classList.toggle("active", tabName === "events");
+      document.getElementById("tabSessions").classList.toggle("active", tabName === "sessions");
+      document.getElementById("tabSandbox").classList.toggle("active", tabName === "sandbox");
+      document.getElementById("eventsView").style.display = tabName === "events" ? "block" : "none";
+      document.getElementById("eventsFilters").style.display = tabName === "events" ? "flex" : "none";
+      document.getElementById("sessionsView").style.display = tabName === "sessions" ? "block" : "none";
+      document.getElementById("sandboxView").style.display = tabName === "sandbox" ? "flex" : "none";
+    }
+
+    document.getElementById("tabEvents").addEventListener("click", () => selectTab("events"));
+    document.getElementById("tabSessions").addEventListener("click", () => selectTab("sessions"));
+    document.getElementById("tabSandbox").addEventListener("click", () => selectTab("sandbox"));
+    document.getElementById("sbDomain").addEventListener("change", syncSandboxEditorVisibility);
+    document.getElementById("sbRunBtn").addEventListener("click", submitSandboxManual);
+
+    setInterval(() => {
+      document.querySelectorAll(".countdown-el").forEach((el) => {
+        el.textContent = `TTL ${formatCountdown(el.dataset.expiresAt)}`;
+      });
+    }, 1000);
+
+    refreshTimer = setInterval(() => {
+      if (autoRefreshEnabled && getToken()) refreshAll();
+    }, 5000);
+
+    const existing = getToken();
+    if (existing) {
+      tokenInput.value = existing;
+      refreshAll();
+    }
+  </script>
+</body>
+</html>
