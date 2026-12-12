@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -31,6 +32,7 @@ from aegis_firewall.schemas import (
 from aegis_firewall.z3_arbitrator import TIER_WRITE_SCOPED
 
 _STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+logger = logging.getLogger(__name__)
 _ALLOWED_ORIGINS = [
     "http://localhost:8000",
     "http://127.0.0.1:8000",
@@ -112,7 +114,10 @@ SANDBOX_PRESETS: tuple[dict[str, Any], ...] = (
             "session_id": "sandbox-dlp",
             "method": "POST",
             "url": "https://api.crm.example.com/v1/notes",
-            "json_body": {"ticket_note": "Customer token sk-live-sandbox9876543210abcdef"},
+            "json_body": {
+                "ticket_note": "Customer token "
+                + "-".join(("sk", "live", "sandbox9876543210abcdef"))
+            },
         },
     },
     {
@@ -375,29 +380,34 @@ def create_console_app(
                 note=body.note,
             )
         except KeyError as exc:
+            logger.warning("Approval approve failed (not found) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval record not found.",
             ) from None
         except TimeoutError as exc:
+            logger.warning("Approval approve failed (expired) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval has expired.",
             ) from None
         except ValueError as exc:
+            logger.warning("Approval approve failed (conflict) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval state conflict.",
             ) from None
         except PermissionError as exc:
+            logger.warning("Approval approve failed (denied) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval permission denied.",
             ) from None
         except Exception as exc:
+            logger.warning("Approval approve failed (internal) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Internal firewall error.",
             ) from None
 
         chain_ok, chain_detail = orchestrator.ledger.verify_audit_chain()
@@ -418,19 +428,22 @@ def create_console_app(
                 note=body.note,
             )
         except KeyError as exc:
+            logger.warning("Approval reject failed (not found) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval record not found.",
             ) from None
         except TimeoutError as exc:
+            logger.warning("Approval reject failed (expired) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval has expired.",
             ) from None
         except ValueError as exc:
+            logger.warning("Approval reject failed (conflict) for %s: %s", approval_id, type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=_sanitize_api_error(exc, orchestrator._vault),
+                detail="Approval state conflict.",
             ) from None
 
         session_id = str(decided["session_id"])

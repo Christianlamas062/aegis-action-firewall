@@ -203,7 +203,7 @@ class CapabilityTokenSigner:
             return False, "CAP_SESSION_MISMATCH"
         if int(tok_ver_str) != expected_state_version:
             return False, "CAP_STATE_VERSION_MISMATCH"
-        if tok_intent_hash != expected_intent_hash.strip().lower():
+        if not hmac.compare_digest(tok_intent_hash, expected_intent_hash.strip().lower()):
             return False, "CAP_INTENT_HASH_MISMATCH"
 
         return True, "OK"

@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from aegis_firewall.action_ledger import (
+    ActionLedgerStore,
+    HostEnvelope,
+    canonical_jcs_str,
+    canonical_request_digest,
+)
 from aegis_firewall.brokers import HostBrokerError, HostVault, HttpHostBroker, SqlHostBroker
 from aegis_firewall.dlp import DlpFinding, DlpReport, sanitize_inbound, scan_outbound
 from aegis_firewall.ledger import FirewallLedger, SessionEpochState
@@ -39,6 +45,7 @@ from aegis_firewall.z3_arbitrator import (
 __all__ = [
     "ActionFacts",
     "ActionFirewallOrchestrator",
+    "ActionLedgerStore",
     "CapabilityTokenSigner",
     "DlpFinding",
     "DlpReport",
@@ -47,6 +54,7 @@ __all__ = [
     "FirewallResult",
     "HitlPolicyConfig",
     "HostBrokerError",
+    "HostEnvelope",
     "HostVault",
     "HttpActionIntent",
     "HttpHostBroker",
@@ -64,6 +72,8 @@ __all__ = [
     "TIER_WRITE_SCOPED",
     "TIER_WRITE_SENSITIVE",
     "analyze_sql_ast",
+    "canonical_jcs_str",
+    "canonical_request_digest",
     "create_console_app",
     "create_mcp_server",
     "evaluate_z3_policy",

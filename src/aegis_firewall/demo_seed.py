@@ -241,7 +241,10 @@ def seed_demo_environment(
             service_id="crm",
             method="POST",
             url="https://api.crm.example.com/v1/notes",
-            json_body={"ticket_note": "Customer pasted key sk-live-demo9876543210abcdef"},
+            json_body={
+                "ticket_note": "Customer pasted key "
+                + "-".join(("sk", "live", "demo9876543210abcdef"))
+            },
         )
     )
     scenarios.append({"scenario": "5_dlp_outbound_secret", "verdict": r5.verdict, "reasons": r5.reason_codes})

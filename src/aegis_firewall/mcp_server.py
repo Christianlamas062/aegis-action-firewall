@@ -26,6 +26,7 @@ from aegis_firewall.schemas import HttpActionIntent, SqlActionIntent, load_polic
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONTEXT_KEY_PATH = PACKAGE_ROOT.parent / ".aegis-keys" / "firewall_context_private.pem"
+logger = logging.getLogger(__name__)
 
 _ALLOWED_TRUST_LEVELS = frozenset({"TRUSTED_INTERNAL", "UNTRUSTED_WEB", "UNTRUSTED_EMAIL"})
 _ALLOWED_BIBA_LEVELS = frozenset({"HIGH", "LOW"})
@@ -187,7 +188,16 @@ def create_mcp_server(orchestrator: ActionFirewallOrchestrator | None = None) ->
             res = _get_orch().execute_sql(intent)
             return {"ok": res.verdict == "COMMIT", **res.model_dump(mode="json")}
         except Exception as exc:
-            return _sanitize_error(exc, _vault_or_none())
+            logger.warning(
+                "MCP tool rejected fail-closed (%s): %s",
+                type(exc).__name__,
+                _scrub_message(str(exc), _vault_or_none()),
+            )
+            return {
+                "ok": False,
+                "error_type": "FirewallError",
+                "message": "Action rejected fail-closed.",
+            }
 
     @mcp.tool()
     def http_request_safe(
@@ -215,7 +225,16 @@ def create_mcp_server(orchestrator: ActionFirewallOrchestrator | None = None) ->
             res = _get_orch().execute_http(intent)
             return {"ok": res.verdict == "COMMIT", **res.model_dump(mode="json")}
         except Exception as exc:
-            return _sanitize_error(exc, _vault_or_none())
+            logger.warning(
+                "MCP tool rejected fail-closed (%s): %s",
+                type(exc).__name__,
+                _scrub_message(str(exc), _vault_or_none()),
+            )
+            return {
+                "ok": False,
+                "error_type": "FirewallError",
+                "message": "Action rejected fail-closed.",
+            }
 
     @mcp.tool()
     def list_pending_approvals(session_id: str | None = None) -> dict[str, Any]:
@@ -224,7 +243,16 @@ def create_mcp_server(orchestrator: ActionFirewallOrchestrator | None = None) ->
             items = _get_orch().ledger.list_pending_approvals(session_id=session_id)
             return {"ok": True, "approvals": items}
         except Exception as exc:
-            return _sanitize_error(exc, _vault_or_none())
+            logger.warning(
+                "MCP tool rejected fail-closed (%s): %s",
+                type(exc).__name__,
+                _scrub_message(str(exc), _vault_or_none()),
+            )
+            return {
+                "ok": False,
+                "error_type": "FirewallError",
+                "message": "Action rejected fail-closed.",
+            }
 
     @mcp.tool()
     def verify_ledger_integrity() -> dict[str, Any]:
@@ -233,7 +261,16 @@ def create_mcp_server(orchestrator: ActionFirewallOrchestrator | None = None) ->
             verified, detail = _get_orch().ledger.verify_audit_chain()
             return {"ok": True, "verified": verified, "detail": detail}
         except Exception as exc:
-            return _sanitize_error(exc, _vault_or_none())
+            logger.warning(
+                "MCP tool rejected fail-closed (%s): %s",
+                type(exc).__name__,
+                _scrub_message(str(exc), _vault_or_none()),
+            )
+            return {
+                "ok": False,
+                "error_type": "FirewallError",
+                "message": "Action rejected fail-closed.",
+            }
 
     @mcp.tool()
     def mint_signed_context_token(
@@ -257,7 +294,16 @@ def create_mcp_server(orchestrator: ActionFirewallOrchestrator | None = None) ->
                 scopes=scopes,
             )
         except Exception as exc:
-            return _sanitize_error(exc, _vault_or_none())
+            logger.warning(
+                "MCP tool rejected fail-closed (%s): %s",
+                type(exc).__name__,
+                _scrub_message(str(exc), _vault_or_none()),
+            )
+            return {
+                "ok": False,
+                "error_type": "FirewallError",
+                "message": "Action rejected fail-closed.",
+            }
 
     return mcp
 
