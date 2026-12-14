@@ -12,9 +12,16 @@ from aegis_firewall.action_ledger import (
 )
 from aegis_firewall.brokers import HostBrokerError, HostVault, HttpHostBroker, SqlHostBroker
 from aegis_firewall.dlp import DlpFinding, DlpReport, sanitize_inbound, scan_outbound
+from aegis_firewall.egress import (
+    EgressEnforcementProxy,
+    EgressPolicy,
+    EgressResult,
+    SecretProvider,
+)
 from aegis_firewall.ledger import FirewallLedger, SessionEpochState
 from aegis_firewall.mcp_taint_proxy import McpTaintProxy
 from aegis_firewall.orchestrator import ActionFirewallOrchestrator
+from aegis_firewall.pipeline import AegisEnforcementPipeline
 from aegis_firewall.parsers import (
     HttpValidationFacts,
     SqlAstFacts,
@@ -46,9 +53,13 @@ __all__ = [
     "ActionFacts",
     "ActionFirewallOrchestrator",
     "ActionLedgerStore",
+    "AegisEnforcementPipeline",
     "CapabilityTokenSigner",
     "DlpFinding",
     "DlpReport",
+    "EgressEnforcementProxy",
+    "EgressPolicy",
+    "EgressResult",
     "FirewallLedger",
     "FirewallPolicies",
     "FirewallResult",
@@ -62,6 +73,7 @@ __all__ = [
     "HttpValidationFacts",
     "McpReadIntent",
     "McpTaintProxy",
+    "SecretProvider",
     "SessionEpochState",
     "SqlActionIntent",
     "SqlAstFacts",
