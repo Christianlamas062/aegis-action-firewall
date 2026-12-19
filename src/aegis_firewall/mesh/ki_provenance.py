@@ -1,4 +1,4 @@
-"""Fail-closed Biba provenance mapper for Knowledge Index `_meta["ki/provenance"]`."""
+"""Fail-closed Biba provenance mapper for Knowledge Index 0.21.0 `_meta["ki/provenance"]`."""
 
 from __future__ import annotations
 
@@ -11,13 +11,11 @@ from .contracts import IntegrityLevel
 
 logger = logging.getLogger(__name__)
 
-# Note: `_meta` field names and git signature status strings below are draft defaults
-# pending confirmation against the raw Knowledge Index 0.20.1 JSON schema.
+# Aligned with Knowledge Index 0.21.0 `_meta["ki/provenance"]` (`version: 1`).
 KI_PROVENANCE_META_KEY = "ki/provenance"
-DEFAULT_ACCEPTED_SIGNATURES: frozenset[str] = frozenset({"good", "valid", "verified", "g"})
-UNSIGNED_SIGNATURE_STATES: frozenset[str] = frozenset(
-    {"unsigned", "none", "no_signature", "n"}
-)
+SUPPORTED_PROVENANCE_VERSION = 1
+DEFAULT_ACCEPTED_SIGNATURES: frozenset[str] = frozenset({"good"})
+UNSIGNED_SIGNATURE_STATES: frozenset[str] = frozenset({"none"})
 
 _COMMIT_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _FILE_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -43,9 +41,11 @@ class KiTrustPolicy:
     allowed_branches: frozenset[str] = field(default_factory=lambda: frozenset({"main"}))
     allowed_channels: frozenset[str] = field(default_factory=lambda: frozenset({"git"}))
     accepted_signature_states: frozenset[str] = DEFAULT_ACCEPTED_SIGNATURES
+    allowed_signers_by_project: Mapping[str, frozenset[str]] = field(default_factory=dict)
     denied_path_prefixes: tuple[str, ...] = ()
     require_sources_present: bool = True
     require_file_sha256: bool = True
+    require_blame: bool = True
     allow_protected_branch_attestation: bool = False
 
 
@@ -58,6 +58,7 @@ class KiProvenanceVerdict:
     reason_code: str
     evaluated_projects: tuple[str, ...] = ()
     evaluated_sources: int = 0
+    untrusted_file_sha256s: tuple[str, ...] = ()
 
     def to_audit_dict(self) -> dict[str, Any]:
         """Return a JSON-safe summary dictionary for forensic/telemetry logging."""
@@ -67,6 +68,7 @@ class KiProvenanceVerdict:
             "reason_code": self.reason_code,
             "evaluated_projects": list(self.evaluated_projects),
             "evaluated_sources": self.evaluated_sources,
+            "untrusted_file_sha256s": list(self.untrusted_file_sha256s),
         }
 
 
@@ -75,6 +77,7 @@ def _fail_low(
     *,
     projects: tuple[str, ...] = (),
     sources_count: int = 0,
+    untrusted_hashes: tuple[str, ...] = (),
 ) -> KiProvenanceVerdict:
     return KiProvenanceVerdict(
         integrity_level=IntegrityLevel.LOW,
@@ -82,6 +85,7 @@ def _fail_low(
         reason_code=reason_code,
         evaluated_projects=projects,
         evaluated_sources=sources_count,
+        untrusted_file_sha256s=untrusted_hashes,
     )
 
 
@@ -89,69 +93,96 @@ def _is_valid_commit_sha(value: Any) -> bool:
     return isinstance(value, str) and bool(_COMMIT_SHA_RE.fullmatch(value.strip()))
 
 
-def _is_valid_sha256(value: Any) -> bool:
-    return isinstance(value, str) and bool(_FILE_SHA256_RE.fullmatch(value.strip()))
+def _normalize_valid_sha256(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if _FILE_SHA256_RE.fullmatch(cleaned):
+        return cleaned.lower()
+    return None
 
 
 def _extract_signature_state(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
-    """Extract `(parse_ok, normalized_state)` from `signature_status` then `signature`.
+    """Extract `(parse_ok, normalized_state)` from `entry["signature"]` (KI 0.21.0).
 
-    Explicitly ignores `author` and `merged_by` fields for trust decisions.
+    Explicitly ignores `author`, `author_email`, and `merged_by` for trust decisions.
     """
-    if "signature_status" in entry:
-        raw = entry["signature_status"]
-    elif "signature" in entry:
-        raw = entry["signature"]
-    else:
+    if "signature" not in entry or entry["signature"] is None:
         return True, None
-
-    if raw is None:
-        return True, None
+    raw = entry["signature"]
     if isinstance(raw, str):
         cleaned = raw.strip().lower()
         return True, (cleaned if cleaned else None)
-    if isinstance(raw, Mapping):
-        nested = raw.get("state") if "state" in raw else raw.get("status")
-        if nested is None:
-            return True, None
-        if isinstance(nested, str):
-            cleaned = nested.strip().lower()
-            return True, (cleaned if cleaned else None)
     return False, None
 
 
-def _classify_signature(
+def _allowed_signers_for_project(
+    policy: KiTrustPolicy,
+    project_name: str,
+) -> frozenset[str] | None:
+    if project_name not in policy.allowed_signers_by_project:
+        return None
+    raw = policy.allowed_signers_by_project[project_name]
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        return frozenset({cleaned}) if cleaned else frozenset()
+    return frozenset(str(s).strip() for s in raw if str(s).strip())
+
+
+def _classify_git_block(
     *,
     project_name: str,
-    commit_sha: str,
-    entry: Mapping[str, Any],
+    block: Mapping[str, Any],
     accepted_states: frozenset[str],
+    allowed_signers: frozenset[str] | None,
     allow_attestation: bool,
     normalized_merges: frozenset[tuple[str, str]],
 ) -> tuple[bool, str, str]:
-    """Return `(ok, tier_or_reason, reason_code)` where `tier_or_reason` is assurance tier if `ok`."""
-    parse_ok, state = _extract_signature_state(entry)
+    """Validate a KI 0.21.0 `git` or `blame` object and return `(ok, tier, reason_code)`."""
+    raw_commit = block.get("commit")
+    if not _is_valid_commit_sha(raw_commit):
+        return False, "UNTRUSTED", "LOW_MISSING_COMMIT_OR_HASH"
+    commit_sha = str(raw_commit).strip().lower()
+
+    parse_ok, state = _extract_signature_state(block)
     if not parse_ok:
         return False, "UNTRUSTED", "LOW_INVALID_SIGNATURE"
 
     if state is not None and state in accepted_states:
+        if allowed_signers is not None:
+            raw_signer = block.get("signer")
+            if (
+                not isinstance(raw_signer, str)
+                or not raw_signer.strip()
+                or raw_signer.strip() not in allowed_signers
+            ):
+                return False, "UNTRUSTED", "LOW_UNTRUSTED_SIGNER"
         return True, "SIGNED_GIT", "OK"
 
     if state is None or state in UNSIGNED_SIGNATURE_STATES:
-        if allow_attestation and (project_name, commit_sha.lower()) in normalized_merges:
+        if allow_attestation and (project_name, commit_sha) in normalized_merges:
             return True, "ATTESTED_MERGE", "OK"
         return False, "UNTRUSTED", "LOW_UNSIGNED_COMMIT"
 
-    # Explicit invalid states ("bad", "b", "revoked", "expired", "unknown", etc.)
-    # are NEVER overridable by `verified_protected_merges`.
+    # Explicit non-good states are NEVER overridable by `verified_protected_merges`.
+    if state == "cannot-check":
+        return False, "UNTRUSTED", "LOW_SIGNATURE_CANNOT_CHECK"
+    if state == "good-untrusted":
+        return False, "UNTRUSTED", "LOW_SIGNATURE_UNTRUSTED_KEY"
     return False, "UNTRUSTED", "LOW_INVALID_SIGNATURE"
 
 
 def _normalize_and_check_path(
     raw_path: Any,
+    project_name: str,
     denied_prefixes: tuple[str, ...],
 ) -> tuple[bool, str]:
-    """Validate path against traversal primitives and denied prefixes."""
+    """Validate path against traversal primitives and denied prefixes.
+
+    Checks `denied_prefixes` against both the full normalized path
+    (e.g. `vendor-master/attachments/x.eml`) and the project-stripped path
+    (e.g. `attachments/x.eml`).
+    """
     if not isinstance(raw_path, str) or not raw_path.strip():
         return False, "LOW_INVALID_SCHEMA"
     if "\x00" in raw_path:
@@ -165,16 +196,24 @@ def _normalize_and_check_path(
     if not segments or ".." in segments:
         return False, "LOW_PATH_TRAVERSAL"
 
-    canonical_rel = "/".join(segments)
+    canonical_full = "/".join(segments)
+    project_prefix = f"{project_name}/"
+    candidates = [canonical_full]
+    if canonical_full.startswith(project_prefix):
+        stripped = canonical_full[len(project_prefix) :]
+        if stripped:
+            candidates.append(stripped)
+
     for raw_prefix in denied_prefixes:
         prefix = _normalize_path_prefix(raw_prefix).lstrip("./")
         if not prefix:
             continue
         bare_prefix = prefix.rstrip("/")
-        if canonical_rel == bare_prefix or canonical_rel.startswith(f"{bare_prefix}/"):
-            return False, "LOW_DENIED_PATH"
+        for candidate in candidates:
+            if candidate == bare_prefix or candidate.startswith(f"{bare_prefix}/"):
+                return False, "LOW_DENIED_PATH"
 
-    return True, canonical_rel
+    return True, canonical_full
 
 
 def _allowed_remotes_for_project(
@@ -190,10 +229,58 @@ def _allowed_remotes_for_project(
     return frozenset(_normalize_remote(str(r)) for r in raw if str(r).strip())
 
 
+def _record_untrusted_hash(
+    untrusted_list: list[str],
+    untrusted_seen: set[str],
+    file_sha256: str | None,
+) -> None:
+    if file_sha256 is not None and file_sha256 not in untrusted_seen:
+        untrusted_seen.add(file_sha256)
+        untrusted_list.append(file_sha256)
+
+
+def _evaluate_project_entry(
+    proj_name: str,
+    proj_entry: Mapping[str, Any],
+    policy: KiTrustPolicy,
+    allowed_channels: frozenset[str],
+) -> str | None:
+    """Return first project-level failure code, or `None` if valid."""
+    proj_channel = proj_entry.get("channel")
+    if (
+        not isinstance(proj_channel, str)
+        or proj_channel.strip().lower() not in allowed_channels
+    ):
+        return "LOW_DISALLOWED_CHANNEL"
+
+    if proj_name not in policy.allowed_projects:
+        return "LOW_PROJECT_NOT_ALLOWLISTED"
+
+    allowed_remotes = _allowed_remotes_for_project(policy, proj_name)
+    if allowed_remotes is not None:
+        raw_remote = proj_entry.get("remote")
+        if (
+            not isinstance(raw_remote, str)
+            or not raw_remote.strip()
+            or _normalize_remote(raw_remote) not in allowed_remotes
+        ):
+            return "LOW_DISALLOWED_REMOTE"
+
+    proj_branch = proj_entry.get("branch")
+    if not isinstance(proj_branch, str) or proj_branch.strip() not in policy.allowed_branches:
+        return "LOW_DISALLOWED_BRANCH"
+
+    if not _is_valid_commit_sha(proj_entry.get("commit")):
+        return "LOW_MISSING_COMMIT_OR_HASH"
+
+    return None
+
+
 def _evaluate_inner(
     meta: Mapping[str, Any] | None,
     policy: KiTrustPolicy,
     verified_protected_merges: AbstractSet[tuple[str, str]],
+    tainted_file_sha256s: AbstractSet[str],
 ) -> KiProvenanceVerdict:
     if meta is None or not isinstance(meta, Mapping):
         return _fail_low("LOW_MISSING_PROVENANCE")
@@ -202,6 +289,13 @@ def _evaluate_inner(
     if prov is None:
         return _fail_low("LOW_MISSING_PROVENANCE")
     if not isinstance(prov, Mapping):
+        return _fail_low("LOW_INVALID_SCHEMA")
+
+    version = prov.get("version")
+    if type(version) is not int or version != SUPPORTED_PROVENANCE_VERSION:
+        return _fail_low("LOW_UNSUPPORTED_VERSION")
+
+    if "index" in prov and prov["index"] is not None and not isinstance(prov["index"], Mapping):
         return _fail_low("LOW_INVALID_SCHEMA")
 
     raw_projects = prov.get("projects")
@@ -248,15 +342,6 @@ def _evaluate_inner(
                 projects=evaluated_projects,
                 sources_count=sources_count,
             )
-        if "blame" in src and src["blame"] is not None:
-            if not isinstance(src["blame"], list) or any(
-                not isinstance(b, Mapping) for b in src["blame"]
-            ):
-                return _fail_low(
-                    "LOW_INVALID_SCHEMA",
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
-                )
 
     coverage = prov.get("coverage")
     if coverage != "complete":
@@ -273,117 +358,14 @@ def _evaluate_inner(
             sources_count=0,
         )
 
-    allowed_channels = frozenset(str(c).strip().lower() for c in policy.allowed_channels)
-    for proj_name in project_names_ordered:
-        proj_channel = projects_by_name[proj_name].get("channel")
-        if (
-            not isinstance(proj_channel, str)
-            or proj_channel.strip().lower() not in allowed_channels
-        ):
-            return _fail_low(
-                "LOW_DISALLOWED_CHANNEL",
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-
-    for src in raw_sources:
-        if "channel" in src and src["channel"] is not None:
-            src_channel = src["channel"]
-            if (
-                not isinstance(src_channel, str)
-                or src_channel.strip().lower() not in allowed_channels
-            ):
-                return _fail_low(
-                    "LOW_DISALLOWED_CHANNEL",
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
-                )
-
-    for proj_name in project_names_ordered:
-        if proj_name not in policy.allowed_projects:
-            return _fail_low(
-                "LOW_PROJECT_NOT_ALLOWLISTED",
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-
-    for proj_name in project_names_ordered:
-        allowed_remotes = _allowed_remotes_for_project(policy, proj_name)
-        if allowed_remotes is not None:
-            raw_remote = projects_by_name[proj_name].get("remote")
-            if (
-                not isinstance(raw_remote, str)
-                or not raw_remote.strip()
-                or _normalize_remote(raw_remote) not in allowed_remotes
-            ):
-                return _fail_low(
-                    "LOW_DISALLOWED_REMOTE",
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
-                )
-
-    for proj_name in project_names_ordered:
-        proj_branch = projects_by_name[proj_name].get("branch")
-        if not isinstance(proj_branch, str) or proj_branch.strip() not in policy.allowed_branches:
-            return _fail_low(
-                "LOW_DISALLOWED_BRANCH",
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-
-    for src in raw_sources:
-        if "branch" in src and src["branch"] is not None:
-            src_branch = src["branch"]
-            if (
-                not isinstance(src_branch, str)
-                or src_branch.strip() not in policy.allowed_branches
-            ):
-                return _fail_low(
-                    "LOW_DISALLOWED_BRANCH",
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
-                )
-
-    for src in raw_sources:
-        path_ok, path_code = _normalize_and_check_path(
-            src.get("path"), policy.denied_path_prefixes
+    if not raw_projects and sources_count > 0:
+        return _fail_low(
+            "LOW_INVALID_SCHEMA",
+            projects=evaluated_projects,
+            sources_count=sources_count,
         )
-        if not path_ok:
-            return _fail_low(
-                path_code,
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
 
-    for proj_name in project_names_ordered:
-        if not _is_valid_commit_sha(projects_by_name[proj_name].get("commit")):
-            return _fail_low(
-                "LOW_MISSING_COMMIT_OR_HASH",
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-
-    for src in raw_sources:
-        if not _is_valid_commit_sha(src.get("last_commit")):
-            return _fail_low(
-                "LOW_MISSING_COMMIT_OR_HASH",
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-        if policy.require_file_sha256 and not _is_valid_sha256(src.get("sha256")):
-            return _fail_low(
-                "LOW_MISSING_COMMIT_OR_HASH",
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-        for blame_item in src.get("blame") or ():
-            if not _is_valid_commit_sha(blame_item.get("commit")):
-                return _fail_low(
-                    "LOW_MISSING_COMMIT_OR_HASH",
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
-                )
-
+    allowed_channels = frozenset(str(c).strip().lower() for c in policy.allowed_channels)
     accepted_states = frozenset(
         str(s).strip().lower() for s in policy.accepted_signature_states
     )
@@ -391,67 +373,128 @@ def _evaluate_inner(
         (str(p).strip(), str(c).strip().lower())
         for p, c in verified_protected_merges
     )
-    used_attestation = False
+    normalized_tainted = frozenset(
+        str(h).strip().lower() for h in tainted_file_sha256s if str(h).strip()
+    )
 
+    project_errors: dict[str, str] = {}
+    first_failure_reason: str | None = None
     for proj_name in project_names_ordered:
-        proj_entry = projects_by_name[proj_name]
-        if "signature_status" in proj_entry or "signature" in proj_entry:
-            proj_commit = str(proj_entry["commit"]).strip()
-            sig_ok, tier, sig_code = _classify_signature(
-                project_name=proj_name,
-                commit_sha=proj_commit,
-                entry=proj_entry,
-                accepted_states=accepted_states,
-                allow_attestation=policy.allow_protected_branch_attestation,
-                normalized_merges=normalized_merges,
-            )
-            if not sig_ok:
-                return _fail_low(
-                    sig_code,
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
-                )
-            if tier == "ATTESTED_MERGE":
-                used_attestation = True
+        err = _evaluate_project_entry(
+            proj_name,
+            projects_by_name[proj_name],
+            policy,
+            allowed_channels,
+        )
+        if err is not None:
+            project_errors[proj_name] = err
+            if first_failure_reason is None:
+                first_failure_reason = err
+
+    untrusted_list: list[str] = []
+    untrusted_seen: set[str] = set()
+    used_attestation = False
 
     for src in raw_sources:
         src_proj = str(src["project"]).strip()
-        src_commit = str(src["last_commit"]).strip()
-        sig_ok, tier, sig_code = _classify_signature(
-            project_name=src_proj,
-            commit_sha=src_commit,
-            entry=src,
-            accepted_states=accepted_states,
-            allow_attestation=policy.allow_protected_branch_attestation,
-            normalized_merges=normalized_merges,
+        file_obj = src.get("file")
+        file_sha256 = (
+            _normalize_valid_sha256(file_obj.get("sha256"))
+            if isinstance(file_obj, Mapping)
+            else None
         )
-        if not sig_ok:
-            return _fail_low(
-                sig_code,
-                projects=evaluated_projects,
-                sources_count=sources_count,
-            )
-        if tier == "ATTESTED_MERGE":
-            used_attestation = True
 
-        for blame_item in src.get("blame") or ():
-            blame_commit = str(blame_item["commit"]).strip()
-            b_ok, b_tier, b_code = _classify_signature(
-                project_name=src_proj,
-                commit_sha=blame_commit,
-                entry=blame_item,
-                accepted_states=accepted_states,
-                allow_attestation=policy.allow_protected_branch_attestation,
-                normalized_merges=normalized_merges,
+        src_error: str | None = project_errors.get(src_proj)
+
+        if src_error is None and "channel" in src and src["channel"] is not None:
+            src_channel = src["channel"]
+            if (
+                not isinstance(src_channel, str)
+                or src_channel.strip().lower() not in allowed_channels
+            ):
+                src_error = "LOW_DISALLOWED_CHANNEL"
+
+        if src_error is None and "branch" in src and src["branch"] is not None:
+            src_branch = src["branch"]
+            if (
+                not isinstance(src_branch, str)
+                or src_branch.strip() not in policy.allowed_branches
+            ):
+                src_error = "LOW_DISALLOWED_BRANCH"
+
+        if src_error is None:
+            path_ok, path_code = _normalize_and_check_path(
+                src.get("path"),
+                src_proj,
+                policy.denied_path_prefixes,
             )
-            if not b_ok:
-                return _fail_low(
-                    b_code,
-                    projects=evaluated_projects,
-                    sources_count=sources_count,
+            if not path_ok:
+                src_error = path_code
+
+        if src_error is None:
+            if not isinstance(file_obj, Mapping):
+                src_error = "LOW_MISSING_COMMIT_OR_HASH"
+            elif policy.require_file_sha256 and file_sha256 is None:
+                src_error = "LOW_MISSING_COMMIT_OR_HASH"
+
+        if src_error is None and file_sha256 is not None and file_sha256 in normalized_tainted:
+            src_error = "LOW_TAINTED_CONTENT_HASH"
+
+        allowed_signers = _allowed_signers_for_project(policy, src_proj)
+
+        if src_error is None:
+            git_obj = src.get("git")
+            if git_obj is None:
+                src_error = "LOW_MISSING_GIT_OR_BLAME"
+            elif not isinstance(git_obj, Mapping):
+                src_error = "LOW_INVALID_SCHEMA"
+            else:
+                g_ok, g_tier, g_code = _classify_git_block(
+                    project_name=src_proj,
+                    block=git_obj,
+                    accepted_states=accepted_states,
+                    allowed_signers=allowed_signers,
+                    allow_attestation=policy.allow_protected_branch_attestation,
+                    normalized_merges=normalized_merges,
                 )
-            if b_tier == "ATTESTED_MERGE":
-                used_attestation = True
+                if not g_ok:
+                    src_error = g_code
+                elif g_tier == "ATTESTED_MERGE":
+                    used_attestation = True
+
+        if src_error is None:
+            if "blame" in src and src["blame"] is not None:
+                blame_obj = src["blame"]
+                if not isinstance(blame_obj, Mapping):
+                    src_error = "LOW_INVALID_SCHEMA"
+                else:
+                    b_ok, b_tier, b_code = _classify_git_block(
+                        project_name=src_proj,
+                        block=blame_obj,
+                        accepted_states=accepted_states,
+                        allowed_signers=allowed_signers,
+                        allow_attestation=policy.allow_protected_branch_attestation,
+                        normalized_merges=normalized_merges,
+                    )
+                    if not b_ok:
+                        src_error = b_code
+                    elif b_tier == "ATTESTED_MERGE":
+                        used_attestation = True
+            elif policy.require_blame:
+                src_error = "LOW_MISSING_GIT_OR_BLAME"
+
+        if src_error is not None:
+            _record_untrusted_hash(untrusted_list, untrusted_seen, file_sha256)
+            if first_failure_reason is None:
+                first_failure_reason = src_error
+
+    if first_failure_reason is not None:
+        return _fail_low(
+            first_failure_reason,
+            projects=evaluated_projects,
+            sources_count=sources_count,
+            untrusted_hashes=tuple(untrusted_list),
+        )
 
     if used_attestation:
         return KiProvenanceVerdict(
@@ -460,6 +503,7 @@ def _evaluate_inner(
             reason_code="HIGH_ATTESTED_PROTECTED_MERGE",
             evaluated_projects=evaluated_projects,
             evaluated_sources=sources_count,
+            untrusted_file_sha256s=(),
         )
 
     return KiProvenanceVerdict(
@@ -468,6 +512,7 @@ def _evaluate_inner(
         reason_code="HIGH_VERIFIED_SIGNED_GIT",
         evaluated_projects=evaluated_projects,
         evaluated_sources=sources_count,
+        untrusted_file_sha256s=(),
     )
 
 
@@ -476,10 +521,16 @@ def evaluate_ki_provenance(
     policy: KiTrustPolicy,
     *,
     verified_protected_merges: AbstractSet[tuple[str, str]] = frozenset(),
+    tainted_file_sha256s: AbstractSet[str] = frozenset(),
 ) -> KiProvenanceVerdict:
     """Evaluate Knowledge Index `_meta['ki/provenance']` fail-closed into `HIGH` or `LOW`."""
     try:
-        return _evaluate_inner(meta, policy, verified_protected_merges)
+        return _evaluate_inner(
+            meta,
+            policy,
+            verified_protected_merges,
+            tainted_file_sha256s,
+        )
     except Exception as exc:
         logger.warning("ki_provenance_fail_closed exc_type=%s", type(exc).__name__)
         return _fail_low("LOW_INTERNAL_ERROR")
