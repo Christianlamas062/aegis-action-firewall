@@ -25,6 +25,10 @@ SHA256_EMAIL_2 = "5" * 64
 
 MERGE_BOT_SIGNER = "Vendor Master Merge Bot <merge-bot@acme-finance.example>"
 OTHER_SIGNER = "Unapproved Bot <other@acme-finance.example>"
+MERGE_BOT_GPG_FP = "A" * 39 + "1"
+OTHER_GPG_FP = "F" * 40
+SSH_FP = "SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDe"
+SSH_FP_FLIPPED = "SHA256:abCdEfGhIjKlMnOpQrStUvWxYz0123456789+/aBcDe"
 VENDOR_REMOTE = "/var/tmp/ki-provenance-poc/origin/vendor-master.git"
 
 
@@ -47,9 +51,11 @@ def _signed_source(
     sha256: str = SHA256_ACME,
     git_sig: str = "good",
     git_signer: str | None = MERGE_BOT_SIGNER,
+    git_fingerprint: str | None = None,
     git_commit: str = SHA1_SIGNED,
     blame_sig: str = "good",
     blame_signer: str | None = MERGE_BOT_SIGNER,
+    blame_fingerprint: str | None = None,
     blame_commit: str = SHA1_SIGNED,
     line: int | None = 5,
 ) -> dict:
@@ -62,6 +68,8 @@ def _signed_source(
     }
     if git_signer is not None:
         git_obj["signer"] = git_signer
+    if git_fingerprint is not None:
+        git_obj["signer_fingerprint"] = git_fingerprint
 
     blame_obj: dict = {
         "commit": blame_commit,
@@ -72,6 +80,8 @@ def _signed_source(
     }
     if blame_signer is not None:
         blame_obj["signer"] = blame_signer
+    if blame_fingerprint is not None:
+        blame_obj["signer_fingerprint"] = blame_fingerprint
 
     return {
         "project": "vendor-master",
@@ -431,3 +441,152 @@ def test_ratchet_monotonic_and_spoofed_author_ignored() -> None:
         ratchet_with_ki_provenance(IntegrityLevel.QUARANTINED, high_v)
         == IntegrityLevel.QUARANTINED
     )
+
+
+def test_gpg_hex_fingerprint_pinning_normalizes_case_and_separators() -> None:
+    policy = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        }
+    )
+    spaced_lower = " ".join(
+        MERGE_BOT_GPG_FP.lower()[i : i + 4] for i in range(0, len(MERGE_BOT_GPG_FP), 4)
+    )
+    colon_lower = ":".join(
+        MERGE_BOT_GPG_FP.lower()[i : i + 4] for i in range(0, len(MERGE_BOT_GPG_FP), 4)
+    )
+    src = _signed_source(
+        git_fingerprint=spaced_lower,
+        blame_fingerprint=colon_lower,
+    )
+    verdict = evaluate_ki_provenance(_vendor_meta([src]), policy)
+    assert verdict.integrity_level == IntegrityLevel.HIGH
+    assert verdict.assurance_tier == "SIGNED_GIT"
+    assert verdict.reason_code == "HIGH_VERIFIED_SIGNED_GIT"
+
+    malformed = _signed_source(
+        git_fingerprint="not-a-valid-fingerprint",
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    bad_v = evaluate_ki_provenance(_vendor_meta([malformed]), policy)
+    assert bad_v.integrity_level == IntegrityLevel.LOW
+    assert bad_v.reason_code == "LOW_UNTRUSTED_SIGNER"
+
+
+@pytest.mark.parametrize(
+    ("git_fp", "blame_fp"),
+    [
+        (OTHER_GPG_FP, MERGE_BOT_GPG_FP),
+        (MERGE_BOT_GPG_FP, OTHER_GPG_FP),
+        (None, MERGE_BOT_GPG_FP),
+        (MERGE_BOT_GPG_FP, None),
+    ],
+)
+def test_display_name_collision_rejected_when_fingerprint_mismatches_or_missing(
+    git_fp: str | None,
+    blame_fp: str | None,
+) -> None:
+    policy = _base_policy(
+        allowed_signers_by_project={"vendor-master": frozenset({MERGE_BOT_SIGNER})},
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        },
+    )
+    src = _signed_source(
+        git_signer=MERGE_BOT_SIGNER,
+        git_fingerprint=git_fp,
+        blame_signer=MERGE_BOT_SIGNER,
+        blame_fingerprint=blame_fp,
+    )
+    verdict = evaluate_ki_provenance(_vendor_meta([src]), policy)
+    assert verdict.integrity_level == IntegrityLevel.LOW
+    assert verdict.reason_code == "LOW_UNTRUSTED_SIGNER"
+
+
+def test_ssh_sha256_fingerprint_preserves_base64_case() -> None:
+    policy = _base_policy(
+        allowed_signer_fingerprints_by_project={"vendor-master": frozenset({SSH_FP})}
+    )
+
+    exact = _signed_source(git_fingerprint=SSH_FP, blame_fingerprint=SSH_FP)
+    assert evaluate_ki_provenance(_vendor_meta([exact]), policy).integrity_level == IntegrityLevel.HIGH
+
+    flipped_git = _signed_source(git_fingerprint=SSH_FP_FLIPPED, blame_fingerprint=SSH_FP)
+    v_git = evaluate_ki_provenance(_vendor_meta([flipped_git]), policy)
+    assert v_git.integrity_level == IntegrityLevel.LOW
+    assert v_git.reason_code == "LOW_UNTRUSTED_SIGNER"
+
+    flipped_blame = _signed_source(git_fingerprint=SSH_FP, blame_fingerprint=SSH_FP_FLIPPED)
+    v_blame = evaluate_ki_provenance(_vendor_meta([flipped_blame]), policy)
+    assert v_blame.integrity_level == IntegrityLevel.LOW
+    assert v_blame.reason_code == "LOW_UNTRUSTED_SIGNER"
+
+
+def test_good_untrusted_key_fingerprint_pin_opt_in_and_fail_closed() -> None:
+    src_match = _signed_source(
+        git_sig="good-untrusted",
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_sig="good-untrusted",
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+
+    default_policy = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        },
+    )
+    v_default = evaluate_ki_provenance(_vendor_meta([src_match]), default_policy)
+    assert v_default.integrity_level == IntegrityLevel.LOW
+    assert v_default.reason_code == "LOW_SIGNATURE_UNTRUSTED_KEY"
+
+    opt_in = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        },
+        allow_untrusted_key_if_fingerprint_pinned=True,
+    )
+    v_ok = evaluate_ki_provenance(_vendor_meta([src_match]), opt_in)
+    assert v_ok.integrity_level == IntegrityLevel.HIGH
+    assert v_ok.assurance_tier == "SIGNED_GIT"
+    assert v_ok.reason_code == "HIGH_VERIFIED_SIGNED_GIT"
+
+    src_wrong_fp = _signed_source(
+        git_sig="good-untrusted",
+        git_fingerprint=OTHER_GPG_FP,
+        blame_sig="good-untrusted",
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    v_wrong = evaluate_ki_provenance(_vendor_meta([src_wrong_fp]), opt_in)
+    assert v_wrong.integrity_level == IntegrityLevel.LOW
+    assert v_wrong.reason_code == "LOW_UNTRUSTED_SIGNER"
+
+    src_missing_fp = _signed_source(
+        git_sig="good-untrusted",
+        git_fingerprint=None,
+        blame_sig="good-untrusted",
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    v_missing = evaluate_ki_provenance(_vendor_meta([src_missing_fp]), opt_in)
+    assert v_missing.integrity_level == IntegrityLevel.LOW
+    assert v_missing.reason_code == "LOW_UNTRUSTED_SIGNER"
+
+    unpinned_opt_in = _base_policy(
+        allow_untrusted_key_if_fingerprint_pinned=True,
+    )
+    v_unpinned = evaluate_ki_provenance(_vendor_meta([src_match]), unpinned_opt_in)
+    assert v_unpinned.integrity_level == IntegrityLevel.LOW
+    assert v_unpinned.reason_code == "LOW_SIGNATURE_UNTRUSTED_KEY"
+
+    for sig_state, expected_code in (
+        ("cannot-check", "LOW_SIGNATURE_CANNOT_CHECK"),
+        ("bad", "LOW_INVALID_SIGNATURE"),
+    ):
+        src_bad = _signed_source(
+            git_sig=sig_state,
+            git_fingerprint=MERGE_BOT_GPG_FP,
+            blame_sig="good",
+            blame_fingerprint=MERGE_BOT_GPG_FP,
+        )
+        v_bad = evaluate_ki_provenance(_vendor_meta([src_bad]), opt_in)
+        assert v_bad.integrity_level == IntegrityLevel.LOW
+        assert v_bad.reason_code == expected_code

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hmac
 import logging
 import re
 from typing import AbstractSet, Any, Mapping
@@ -19,6 +20,9 @@ UNSIGNED_SIGNATURE_STATES: frozenset[str] = frozenset({"none"})
 
 _COMMIT_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _FILE_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_SSH_FINGERPRINT_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{16,64}={0,2}$")
+_GPG_HEX_CHARS_RE = re.compile(r"^[0-9a-fA-F :]+$")
+_GPG_HEX_NORM_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
 
 
@@ -42,11 +46,15 @@ class KiTrustPolicy:
     allowed_channels: frozenset[str] = field(default_factory=lambda: frozenset({"git"}))
     accepted_signature_states: frozenset[str] = DEFAULT_ACCEPTED_SIGNATURES
     allowed_signers_by_project: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    allowed_signer_fingerprints_by_project: Mapping[str, frozenset[str]] = field(
+        default_factory=dict
+    )
     denied_path_prefixes: tuple[str, ...] = ()
     require_sources_present: bool = True
     require_file_sha256: bool = True
     require_blame: bool = True
     allow_protected_branch_attestation: bool = False
+    allow_untrusted_key_if_fingerprint_pinned: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +110,26 @@ def _normalize_valid_sha256(value: Any) -> str | None:
     return None
 
 
+def _normalize_signer_fingerprint(raw: Any) -> str | None:
+    """Normalize a GPG hex or SSH `SHA256:` signer fingerprint, failing closed on invalid input.
+
+    - `SHA256:...` SSH key digests preserve exact base64 casing.
+    - Hex GPG fingerprints strip optional internal spaces/colons and return uppercase hex.
+    """
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("SHA256:"):
+        return cleaned if _SSH_FINGERPRINT_RE.fullmatch(cleaned) else None
+    if _GPG_HEX_CHARS_RE.fullmatch(cleaned):
+        hex_only = cleaned.replace(" ", "").replace(":", "")
+        if _GPG_HEX_NORM_RE.fullmatch(hex_only):
+            return hex_only.upper()
+    return None
+
+
 def _extract_signature_state(entry: Mapping[str, Any]) -> tuple[bool, str | None]:
     """Extract `(parse_ok, normalized_state)` from `entry["signature"]` (KI 0.21.0).
 
@@ -129,13 +157,61 @@ def _allowed_signers_for_project(
     return frozenset(str(s).strip() for s in raw if str(s).strip())
 
 
+def _allowed_fingerprints_for_project(
+    policy: KiTrustPolicy,
+    project_name: str,
+) -> frozenset[str] | None:
+    if project_name not in policy.allowed_signer_fingerprints_by_project:
+        return None
+    raw = policy.allowed_signer_fingerprints_by_project[project_name]
+    if isinstance(raw, str):
+        norm = _normalize_signer_fingerprint(raw)
+        return frozenset({norm}) if norm is not None else frozenset()
+    normalized: set[str] = set()
+    for item in raw:
+        norm = _normalize_signer_fingerprint(item)
+        if norm is not None:
+            normalized.add(norm)
+    return frozenset(normalized)
+
+
+def _fingerprint_matches(candidate: str, allowed_fingerprints: frozenset[str]) -> bool:
+    matched = False
+    for pinned in allowed_fingerprints:
+        if hmac.compare_digest(candidate, pinned):
+            matched = True
+    return matched
+
+
+def _check_signer_pins(
+    block: Mapping[str, Any],
+    allowed_signers: frozenset[str] | None,
+    allowed_fingerprints: frozenset[str] | None,
+) -> bool:
+    if allowed_signers is not None:
+        raw_signer = block.get("signer")
+        if (
+            not isinstance(raw_signer, str)
+            or not raw_signer.strip()
+            or raw_signer.strip() not in allowed_signers
+        ):
+            return False
+    if allowed_fingerprints is not None:
+        norm_fp = _normalize_signer_fingerprint(block.get("signer_fingerprint"))
+        if norm_fp is None or not _fingerprint_matches(norm_fp, allowed_fingerprints):
+            return False
+    return True
+
+
 def _classify_git_block(
     *,
     project_name: str,
     block: Mapping[str, Any],
     accepted_states: frozenset[str],
     allowed_signers: frozenset[str] | None,
+    allowed_fingerprints: frozenset[str] | None,
     allow_attestation: bool,
+    allow_untrusted_key_if_fingerprint_pinned: bool,
     normalized_merges: frozenset[tuple[str, str]],
 ) -> tuple[bool, str, str]:
     """Validate a KI 0.21.0 `git` or `blame` object and return `(ok, tier, reason_code)`."""
@@ -149,14 +225,8 @@ def _classify_git_block(
         return False, "UNTRUSTED", "LOW_INVALID_SIGNATURE"
 
     if state is not None and state in accepted_states:
-        if allowed_signers is not None:
-            raw_signer = block.get("signer")
-            if (
-                not isinstance(raw_signer, str)
-                or not raw_signer.strip()
-                or raw_signer.strip() not in allowed_signers
-            ):
-                return False, "UNTRUSTED", "LOW_UNTRUSTED_SIGNER"
+        if not _check_signer_pins(block, allowed_signers, allowed_fingerprints):
+            return False, "UNTRUSTED", "LOW_UNTRUSTED_SIGNER"
         return True, "SIGNED_GIT", "OK"
 
     if state is None or state in UNSIGNED_SIGNATURE_STATES:
@@ -168,6 +238,14 @@ def _classify_git_block(
     if state == "cannot-check":
         return False, "UNTRUSTED", "LOW_SIGNATURE_CANNOT_CHECK"
     if state == "good-untrusted":
+        if (
+            allow_untrusted_key_if_fingerprint_pinned
+            and allowed_fingerprints is not None
+            and len(allowed_fingerprints) > 0
+        ):
+            if not _check_signer_pins(block, allowed_signers, allowed_fingerprints):
+                return False, "UNTRUSTED", "LOW_UNTRUSTED_SIGNER"
+            return True, "SIGNED_GIT", "OK"
         return False, "UNTRUSTED", "LOW_SIGNATURE_UNTRUSTED_KEY"
     return False, "UNTRUSTED", "LOW_INVALID_SIGNATURE"
 
@@ -441,6 +519,7 @@ def _evaluate_inner(
             src_error = "LOW_TAINTED_CONTENT_HASH"
 
         allowed_signers = _allowed_signers_for_project(policy, src_proj)
+        allowed_fingerprints = _allowed_fingerprints_for_project(policy, src_proj)
 
         if src_error is None:
             git_obj = src.get("git")
@@ -454,7 +533,11 @@ def _evaluate_inner(
                     block=git_obj,
                     accepted_states=accepted_states,
                     allowed_signers=allowed_signers,
+                    allowed_fingerprints=allowed_fingerprints,
                     allow_attestation=policy.allow_protected_branch_attestation,
+                    allow_untrusted_key_if_fingerprint_pinned=(
+                        policy.allow_untrusted_key_if_fingerprint_pinned
+                    ),
                     normalized_merges=normalized_merges,
                 )
                 if not g_ok:
@@ -473,7 +556,11 @@ def _evaluate_inner(
                         block=blame_obj,
                         accepted_states=accepted_states,
                         allowed_signers=allowed_signers,
+                        allowed_fingerprints=allowed_fingerprints,
                         allow_attestation=policy.allow_protected_branch_attestation,
+                        allow_untrusted_key_if_fingerprint_pinned=(
+                            policy.allow_untrusted_key_if_fingerprint_pinned
+                        ),
                         normalized_merges=normalized_merges,
                     )
                     if not b_ok:
