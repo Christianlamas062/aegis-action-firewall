@@ -590,3 +590,147 @@ def test_good_untrusted_key_fingerprint_pin_opt_in_and_fail_closed() -> None:
         v_bad = evaluate_ki_provenance(_vendor_meta([src_bad]), opt_in)
         assert v_bad.integrity_level == IntegrityLevel.LOW
         assert v_bad.reason_code == expected_code
+
+
+@pytest.mark.parametrize(
+    "dirty_state",
+    ["modified", "untracked", "conflict", "", None],
+)
+def test_git_state_present_fails_closed_even_with_pinned_good_signature(
+    dirty_state: object,
+) -> None:
+    policy = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        }
+    )
+    src = _signed_source(
+        git_sig="good",
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_sig="good",
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    src["git"]["state"] = dirty_state
+    verdict = evaluate_ki_provenance(_vendor_meta([src]), policy)
+    assert verdict.integrity_level == IntegrityLevel.LOW
+    assert verdict.assurance_tier == "UNTRUSTED"
+    assert verdict.reason_code == "LOW_DIRTY_WORKING_TREE"
+
+
+def test_git_state_untracked_without_commit_and_absent_state_clean() -> None:
+    policy = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        }
+    )
+    untracked_src = _signed_source(
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    untracked_src["git"] = {"state": "untracked"}
+    v_untracked = evaluate_ki_provenance(_vendor_meta([untracked_src]), policy)
+    assert v_untracked.integrity_level == IntegrityLevel.LOW
+    assert v_untracked.reason_code == "LOW_DIRTY_WORKING_TREE"
+
+    clean_src = _signed_source(
+        git_sig="good",
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_sig="good",
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    assert "state" not in clean_src["git"]
+    v_clean = evaluate_ki_provenance(_vendor_meta([clean_src]), policy)
+    assert v_clean.integrity_level == IntegrityLevel.HIGH
+    assert v_clean.assurance_tier == "SIGNED_GIT"
+    assert v_clean.reason_code == "HIGH_VERIFIED_SIGNED_GIT"
+
+
+def test_blame_committed_false_and_non_bool_rejected() -> None:
+    policy = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        }
+    )
+
+    bare_uncommitted = _signed_source(
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    bare_uncommitted["blame"] = {"committed": False}
+    v_bare = evaluate_ki_provenance(_vendor_meta([bare_uncommitted]), policy)
+    assert v_bare.integrity_level == IntegrityLevel.LOW
+    assert v_bare.reason_code == "LOW_UNCOMMITTED_BLAME"
+
+    with_commit_uncommitted = _signed_source(
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    with_commit_uncommitted["blame"]["committed"] = False
+    v_with_commit = evaluate_ki_provenance(_vendor_meta([with_commit_uncommitted]), policy)
+    assert v_with_commit.integrity_level == IntegrityLevel.LOW
+    assert v_with_commit.reason_code == "LOW_UNCOMMITTED_BLAME"
+
+    for bad_committed in ("false", 0, None):
+        malformed = _signed_source(
+            git_fingerprint=MERGE_BOT_GPG_FP,
+            blame_fingerprint=MERGE_BOT_GPG_FP,
+        )
+        malformed["blame"]["committed"] = bad_committed
+        v_bad = evaluate_ki_provenance(_vendor_meta([malformed]), policy)
+        assert v_bad.integrity_level == IntegrityLevel.LOW
+        assert v_bad.reason_code == "LOW_INVALID_SCHEMA"
+
+    committed_true = _signed_source(
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    committed_true["blame"]["committed"] = True
+    v_true = evaluate_ki_provenance(_vendor_meta([committed_true]), policy)
+    assert v_true.integrity_level == IntegrityLevel.HIGH
+    assert v_true.reason_code == "HIGH_VERIFIED_SIGNED_GIT"
+
+
+@pytest.mark.parametrize(
+    ("cut_key", "cut_val", "expected_code"),
+    [
+        ("sources_cut", True, "LOW_PARTIAL_COVERAGE"),
+        ("files_cut", True, "LOW_PARTIAL_COVERAGE"),
+        ("sources_cut", "true", "LOW_INVALID_SCHEMA"),
+        ("files_cut", 1, "LOW_INVALID_SCHEMA"),
+    ],
+)
+def test_top_level_truncation_flags_fail_closed_without_tainting_clean_sources(
+    cut_key: str,
+    cut_val: object,
+    expected_code: str,
+) -> None:
+    policy = _base_policy()
+    meta = _vendor_meta([_signed_source()])
+    meta[KI_PROVENANCE_META_KEY][cut_key] = cut_val
+    verdict = evaluate_ki_provenance(meta, policy)
+    assert verdict.integrity_level == IntegrityLevel.LOW
+    assert verdict.assurance_tier == "UNTRUSTED"
+    assert verdict.reason_code == expected_code
+    assert verdict.untrusted_file_sha256s == ()
+
+
+@pytest.mark.parametrize(
+    "weird_date",
+    ["1970-01-01T00:00:00+00:00", "2099-12-31T23:59:59+00:00", "not-a-date"],
+)
+def test_commit_and_blame_dates_are_ignored_in_trust_decisions(weird_date: str) -> None:
+    policy = _base_policy(
+        allowed_signer_fingerprints_by_project={
+            "vendor-master": frozenset({MERGE_BOT_GPG_FP})
+        }
+    )
+    src = _signed_source(
+        git_fingerprint=MERGE_BOT_GPG_FP,
+        blame_fingerprint=MERGE_BOT_GPG_FP,
+    )
+    src["git"]["date"] = weird_date
+    src["blame"]["date"] = weird_date
+    verdict = evaluate_ki_provenance(_vendor_meta([src]), policy)
+    assert verdict.integrity_level == IntegrityLevel.HIGH
+    assert verdict.assurance_tier == "SIGNED_GIT"
+    assert verdict.reason_code == "HIGH_VERIFIED_SIGNED_GIT"

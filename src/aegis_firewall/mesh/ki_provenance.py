@@ -213,8 +213,22 @@ def _classify_git_block(
     allow_attestation: bool,
     allow_untrusted_key_if_fingerprint_pinned: bool,
     normalized_merges: frozenset[tuple[str, str]],
+    is_blame: bool = False,
 ) -> tuple[bool, str, str]:
     """Validate a KI 0.21.0 `git` or `blame` object and return `(ok, tier, reason_code)`."""
+    if not is_blame:
+        if "state" in block:
+            # Any present `git.state` ("modified", "untracked", unknown, "", None)
+            # means the file on disk is not guaranteed to match the signed commit.
+            return False, "UNTRUSTED", "LOW_DIRTY_WORKING_TREE"
+    else:
+        if "committed" in block:
+            committed_val = block["committed"]
+            if type(committed_val) is not bool:
+                return False, "UNTRUSTED", "LOW_INVALID_SCHEMA"
+            if committed_val is False:
+                return False, "UNTRUSTED", "LOW_UNCOMMITTED_BLAME"
+
     raw_commit = block.get("commit")
     if not _is_valid_commit_sha(raw_commit):
         return False, "UNTRUSTED", "LOW_MISSING_COMMIT_OR_HASH"
@@ -429,6 +443,22 @@ def _evaluate_inner(
             sources_count=sources_count,
         )
 
+    for cut_key in ("sources_cut", "files_cut"):
+        if cut_key in prov:
+            cut_val = prov[cut_key]
+            if type(cut_val) is not bool:
+                return _fail_low(
+                    "LOW_INVALID_SCHEMA",
+                    projects=evaluated_projects,
+                    sources_count=sources_count,
+                )
+            if cut_val is True:
+                return _fail_low(
+                    "LOW_PARTIAL_COVERAGE",
+                    projects=evaluated_projects,
+                    sources_count=sources_count,
+                )
+
     if policy.require_sources_present and sources_count == 0:
         return _fail_low(
             "LOW_EMPTY_SOURCES",
@@ -539,6 +569,7 @@ def _evaluate_inner(
                         policy.allow_untrusted_key_if_fingerprint_pinned
                     ),
                     normalized_merges=normalized_merges,
+                    is_blame=False,
                 )
                 if not g_ok:
                     src_error = g_code
@@ -562,6 +593,7 @@ def _evaluate_inner(
                             policy.allow_untrusted_key_if_fingerprint_pinned
                         ),
                         normalized_merges=normalized_merges,
+                        is_blame=True,
                     )
                     if not b_ok:
                         src_error = b_code
