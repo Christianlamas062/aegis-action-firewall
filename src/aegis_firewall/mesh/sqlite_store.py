@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+import re
 import sqlite3
 import threading
-from typing import Any, Iterator
+import time
+from typing import Any, Iterable, Iterator
 
 from .contracts import IntegrityLevel, NodeState
+
+_LOWER_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _row_to_node_state(row: sqlite3.Row) -> NodeState:
@@ -107,6 +111,15 @@ class SqliteNodeStateStore:
 
                 CREATE INDEX IF NOT EXISTS idx_mesh_audit_tenant_node
                     ON mesh_audit_events(tenant_id, node_id, id);
+
+                CREATE TABLE IF NOT EXISTS tainted_content_hashes (
+                    tenant_id TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    reason_code TEXT NOT NULL,
+                    source_ref TEXT,
+                    recorded_at_ms INTEGER NOT NULL,
+                    PRIMARY KEY (tenant_id, sha256)
+                );
                 """
             )
 
@@ -397,6 +410,77 @@ class SqliteNodeStateStore:
                 (tenant_id, nonce.strip(), float(expires_at_ts), float(now_ts)),
             )
             return cur.rowcount == 1
+
+    def record_tainted_hashes(
+        self,
+        tenant_id: str,
+        sha256s: Iterable[str],
+        *,
+        reason_code: str = "LOW_TAINTED_CONTENT_HASH",
+        source_ref: str | None = None,
+        now_ts: float | None = None,
+    ) -> int:
+        """Persist unique lowercase 64-hex tainted content hashes for *tenant_id* atomically."""
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+        if not isinstance(reason_code, str) or not reason_code.strip():
+            raise ValueError("reason_code must be a non-empty string")
+        norm_tenant = tenant_id.strip()
+        norm_reason = reason_code.strip()
+        norm_source = source_ref.strip() if isinstance(source_ref, str) and source_ref.strip() else None
+
+        validated: list[str] = []
+        seen: set[str] = set()
+        for raw_hash in sha256s:
+            if not isinstance(raw_hash, str) or not _LOWER_SHA256_RE.fullmatch(raw_hash):
+                raise ValueError("INVALID_TAINTED_SHA256")
+            if raw_hash not in seen:
+                seen.add(raw_hash)
+                validated.append(raw_hash)
+
+        if not validated:
+            return 0
+
+        ts = float(now_ts) if now_ts is not None else time.time()
+        recorded_at_ms = int(ts * 1000.0)
+        inserted = 0
+        with self._immediate_tx() as conn:
+            for digest in validated:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO tainted_content_hashes (
+                        tenant_id, sha256, reason_code, source_ref, recorded_at_ms
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (norm_tenant, digest, norm_reason, norm_source, recorded_at_ms),
+                )
+                if cur.rowcount == 1:
+                    inserted += 1
+            if inserted > 0:
+                self._append_audit(
+                    conn,
+                    tenant_id=norm_tenant,
+                    node_id=norm_source or "__tenant__",
+                    event_type="TAINTED_HASHES_RECORDED",
+                    integrity=IntegrityLevel.LOW,
+                    epoch=0,
+                    actor="mesh-store",
+                    approval_digest=None,
+                    reason=f"{norm_reason}:count={inserted}",
+                    now_ts=ts,
+                )
+        return inserted
+
+    def get_tainted_hashes(self, tenant_id: str) -> frozenset[str]:
+        """Return all persisted tainted lowercase SHA-256 content hashes for *tenant_id*."""
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT sha256 FROM tainted_content_hashes WHERE tenant_id = ?",
+                (tenant_id.strip(),),
+            ).fetchall()
+            return frozenset(str(row["sha256"]) for row in rows)
 
     def list_audit_events(
         self, tenant_id: str, node_id: str | None = None
