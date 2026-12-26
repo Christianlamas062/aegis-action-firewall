@@ -1,5 +1,7 @@
 # Aegis Action Firewall (`aegis-action-firewall`)
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/christianlamas062/aegis-action-firewall)](https://m8ven.ai/mcp/christianlamas062/aegis-action-firewall?s=readme)
+
 **Zero-Trust Execution Control Plane for AI Agents — Formal Z3 SMT Policy Verification, Sealed Host Brokers, Bidirectional DLP, Biba Taint Tracking & SHA-256 HITL Audit Console.**
 
 AI agents connected to SQL databases, REST APIs, and external MCP servers face four existential security failures: hidden DDL/CTE mutations inside `SELECT` queries, SQL tautologies (`WHERE 1=1`), Server-Side Request Forgery (`169.254.169.254` / IPv6-mapped loopback bypasses), and second-order prompt injections causing untrusted inputs to trigger privileged state changes. `aegis-action-firewall` places an unbypassable formal SMT boundary between the agent and every host credential or mutation.
