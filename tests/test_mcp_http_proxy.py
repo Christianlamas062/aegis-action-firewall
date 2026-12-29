@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 from pathlib import Path
 import threading
 import urllib.error
@@ -20,7 +21,11 @@ from aegis_firewall.mesh.adapters.mcp_http_proxy import (
     McpHttpProxyConfig,
     create_mcp_http_proxy_server,
 )
-from aegis_firewall.mesh.ki_provenance import KI_PROVENANCE_META_KEY, KiTrustPolicy
+from aegis_firewall.mesh.ki_provenance import (
+    KI_DEFAULT_GATED_WRITE_TOOLS,
+    KI_PROVENANCE_META_KEY,
+    KiTrustPolicy,
+)
 
 TEST_HMAC_SECRET = b"aegis-mcp-http-proxy-test-secret-32b!"
 SHA1_HEAD = "a" * 40
@@ -455,3 +460,48 @@ def test_missing_provenance_and_transport_safety_and_session_isolation(tmp_path:
         srv.server_close()
         store.close()
         upstream.close()
+
+
+def test_ki_default_gated_write_tools_and_fail_loud_config(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert KI_DEFAULT_GATED_WRITE_TOOLS == frozenset({"inbox_put", "batch", "run_code"})
+
+    # Default ki_policy with empty gated_write_tools fails loud
+    with pytest.raises(ValueError) as exc_default:
+        McpHttpProxyConfig(upstream_url="https://ki.example/mcp")
+    msg_default = str(exc_default.value)
+    assert "KI_DEFAULT_GATED_WRITE_TOOLS" in msg_default
+    assert "allow_ungated_writes" in msg_default
+
+    # Explicit ki_policy with empty gated_write_tools also fails loud
+    with pytest.raises(ValueError) as exc_explicit:
+        McpHttpProxyConfig(upstream_url="https://ki.example/mcp", ki_policy=_ki_policy())
+    msg_explicit = str(exc_explicit.value)
+    assert "KI_DEFAULT_GATED_WRITE_TOOLS" in msg_explicit
+    assert "allow_ungated_writes" in msg_explicit
+
+    cfg_preset = McpHttpProxyConfig(
+        upstream_url="https://ki.example/mcp",
+        gated_write_tools=KI_DEFAULT_GATED_WRITE_TOOLS,
+    )
+    assert isinstance(cfg_preset.ki_policy, KiTrustPolicy)
+    assert cfg_preset.gated_write_tools == frozenset({"inbox_put", "batch", "run_code"})
+
+    store = SqliteNodeStateStore(tmp_path / "warnings.db")
+    coord = MeshQuarantineCoordinator(store, _NoOpRevoker(), TEST_HMAC_SECRET)
+    try:
+        cfg_opt_out = McpHttpProxyConfig(
+            upstream_url="https://ki.example/mcp",
+            allow_ungated_writes=True,
+        )
+        assert isinstance(cfg_opt_out.ki_policy, KiTrustPolicy)
+        with caplog.at_level(logging.WARNING, logger="aegis_firewall.mesh.adapters.mcp_http_proxy"):
+            caplog.clear()
+            srv_opt_out = create_mcp_http_proxy_server(
+                "127.0.0.1", 0, coordinator=coord, store=store, config=cfg_opt_out
+            )
+            srv_opt_out.server_close()
+        assert any("allow_ungated_writes=True" in rec.message for rec in caplog.records)
+    finally:
+        store.close()
