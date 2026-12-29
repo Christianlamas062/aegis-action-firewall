@@ -17,6 +17,11 @@ KI_PROVENANCE_META_KEY = "ki/provenance"
 SUPPORTED_PROVENANCE_VERSION = 1
 DEFAULT_ACCEPTED_SIGNATURES: frozenset[str] = frozenset({"good"})
 UNSIGNED_SIGNATURE_STATES: frozenset[str] = frozenset({"none"})
+# Default write/meta-tool names to gate when proxying postgres-knowledge-index (KI):
+# inbox_put (contrib/inbox), batch (tool-multicall), run_code (code-mode).
+KI_DEFAULT_GATED_WRITE_TOOLS: frozenset[str] = frozenset(
+    {"inbox_put", "batch", "run_code"}
+)
 
 _COMMIT_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _FILE_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")

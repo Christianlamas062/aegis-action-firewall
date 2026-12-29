@@ -17,16 +17,13 @@ dependencies = [
     "pyyaml",
     "mcp",
     "cryptography",
-    "pytest",
     "fastapi",
     "uvicorn",
 ]
 
 [project.optional-dependencies]
-mesh = [
-    "httpx>=0.27",
-    "fastapi>=0.115",
-]
+dev = ["pytest"]
+mesh = []  # kept empty for backward compatibility; mesh/ is stdlib-only
 
 [project.scripts]
 aegis-action-firewall = "aegis_firewall.mcp_server:main"

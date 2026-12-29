@@ -14,7 +14,11 @@ import urllib.request
 
 from ..contracts import IntegrityLevel
 from ..coordinator import MeshQuarantineCoordinator
-from ..ki_provenance import KiTrustPolicy, evaluate_ki_provenance
+from ..ki_provenance import (
+    KI_DEFAULT_GATED_WRITE_TOOLS,
+    KiTrustPolicy,
+    evaluate_ki_provenance,
+)
 from ..sqlite_store import SqliteNodeStateStore
 from ._common import get_header_case_insensitive
 
@@ -92,6 +96,7 @@ class McpHttpProxyConfig:
     timeout_s: float = 15.0
     taint_on_tool_error: bool = True
     verified_protected_merges: frozenset[tuple[str, str]] = field(default_factory=frozenset)
+    allow_ungated_writes: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "upstream_url", _validate_upstream_url(self.upstream_url))
@@ -101,6 +106,15 @@ class McpHttpProxyConfig:
             raise ValueError("max_body_bytes must be > 0")
         if float(self.timeout_s) <= 0.0:
             raise ValueError("timeout_s must be > 0")
+        if not isinstance(self.allow_ungated_writes, bool):
+            raise ValueError("allow_ungated_writes must be a bool")
+        if not self.gated_write_tools and not self.allow_ungated_writes:
+            default_tools = ", ".join(sorted(KI_DEFAULT_GATED_WRITE_TOOLS))
+            raise ValueError(
+                "McpHttpProxyConfig requires non-empty gated_write_tools "
+                f"(e.g. KI_DEFAULT_GATED_WRITE_TOOLS: {default_tools}), "
+                "or pass allow_ungated_writes=True to opt out intentionally."
+            )
 
 
 def _jsonrpc_error_bytes(req_id: Any, code: int, message: str) -> bytes:
@@ -232,6 +246,11 @@ def create_mcp_http_proxy_server(
     config: McpHttpProxyConfig,
 ) -> ThreadingHTTPServer:
     """Create a threaded pure-stdlib Streamable HTTP MCP proxy server."""
+    if not config.gated_write_tools and config.allow_ungated_writes:
+        logger.warning(
+            "mcp_http_proxy started with KI write gating explicitly disabled "
+            "via allow_ungated_writes=True."
+        )
 
     class _ProxyHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
